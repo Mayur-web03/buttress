@@ -435,6 +435,101 @@ const renderInspector = new Function(
         assert json.loads(exc.value.read())["error"]["code"] == "NOT_FOUND"
         assert config.read_bytes() == before
 
+    def test_api_put_contract_missing_without_config_file(self, tmp_path: Path) -> None:
+        config = tmp_path / "buttress.toml"
+        server = ButtressServer(project=Project.open(root=tmp_path), host="127.0.0.1", port=0)
+        base_url = server.start_background()
+        try:
+            payload = json.dumps({
+                "name": "Ghost",
+                "type": "forbidden",
+                "source_modules": ["app.web"],
+                "forbidden_modules": ["app.db"],
+            }).encode()
+            req = urllib.request.Request(
+                f"{base_url}api/v1/contracts/Ghost",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="PUT",
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                urllib.request.urlopen(req)
+            assert exc.value.code == 404
+            assert json.loads(exc.value.read())["error"]["code"] == "NOT_FOUND"
+            assert not config.exists()
+        finally:
+            server.stop()
+
+    def test_api_put_contract_missing_does_not_overwrite_existing_body_name(
+        self, contract_url: str, tmp_path: Path
+    ) -> None:
+        existing = {
+            "name": "ExistingRule",
+            "type": "forbidden",
+            "source_modules": ["app.web"],
+            "forbidden_modules": ["app.db"],
+            "severity": "info",
+            "description": "original",
+        }
+        create = urllib.request.Request(
+            contract_url,
+            data=json.dumps(existing).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(create) as resp:
+            assert resp.status == 201
+        config = tmp_path / "buttress.toml"
+        before = config.read_bytes()
+
+        req = urllib.request.Request(
+            f"{contract_url}/MissingTarget",
+            data=json.dumps({**existing, "description": "overwritten"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req)
+        assert exc.value.code == 404
+        assert json.loads(exc.value.read())["error"]["code"] == "NOT_FOUND"
+        assert config.read_bytes() == before
+
+    def test_api_put_contract_missing_after_external_removal(
+        self, contract_url: str, tmp_path: Path
+    ) -> None:
+        contract = {
+            "name": "EphemeralRule",
+            "type": "forbidden",
+            "source_modules": ["app.web"],
+            "forbidden_modules": ["app.db"],
+            "severity": "error",
+        }
+        create = urllib.request.Request(
+            contract_url,
+            data=json.dumps(contract).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(create) as resp:
+            assert resp.status == 201
+
+        # Simulate another process deleting the contract while in-memory project.config is stale
+        config = tmp_path / "buttress.toml"
+        config.write_text('source_roots = ["."]\n', encoding="utf-8")
+        before = config.read_bytes()
+
+        req = urllib.request.Request(
+            f"{contract_url}/EphemeralRule",
+            data=json.dumps({**contract, "description": "stale write"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req)
+        assert exc.value.code == 404
+        assert json.loads(exc.value.read())["error"]["code"] == "NOT_FOUND"
+        assert config.read_bytes() == before
+
     def test_api_put_contract(self, contract_url: str) -> None:
         contract = {
             "name": "PutContractTest",
