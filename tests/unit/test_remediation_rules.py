@@ -1650,3 +1650,106 @@ def test_module_level_multi_symbol_import_does_not_partially_remediate(
     same_leaf_prop = remove_rule.evaluate(f_same_leaf, mock_context)
     assert same_leaf_prop.fixability == FixabilityStatus.MANUAL
     assert not same_leaf_prop.edits
+
+
+def test_replace_with_public_facade_rejects_private_symbol_in_evaluate(tmp_path: Path, mock_context):
+    """The issue #249 reproduction: can_remediate says no, evaluate must not say automatic/safe."""
+    file_p = tmp_path / "a.py"
+    file_p.write_text("from pkg._internal import _secret\n", encoding="utf-8")
+
+    finding = Finding(
+        id="rf",
+        rule_name="public_api",
+        contract_type="public_interface",
+        severity=Severity.ERROR,
+        message="Unexposed",
+        guidance="Import from 'pkg.nonexistent' instead.",
+        location=SourceLocation(file_path=Path("a.py"), line=1, column=0),
+        import_chain=("a", "pkg._internal"),
+    )
+
+    rule = ReplaceWithPublicFacadeRule()
+    assert rule.can_remediate(finding, mock_context) is False
+    proposal = rule.evaluate(finding, mock_context)
+    assert proposal.fixability == FixabilityStatus.MANUAL
+    assert proposal.diff is None
+    assert "_secret" in proposal.explanation
+
+
+def test_replace_with_public_facade_verifies_the_symbol_on_disk(tmp_path: Path, mock_context):
+    """With a project root the replacement is verified: a facade missing the symbol is not automatic."""
+    file_p = tmp_path / "a.py"
+    file_p.write_text("from pkg._internal import helper\n", encoding="utf-8")
+    facade = tmp_path / "pkg"
+    facade.mkdir()
+    (facade / "__init__.py").write_text("", encoding="utf-8")
+    (facade / "public.py").write_text("other = 1\n", encoding="utf-8")
+
+    finding = Finding(
+        id="rf_symbol",
+        rule_name="public_api",
+        contract_type="public_interface",
+        severity=Severity.ERROR,
+        message="Unexposed",
+        guidance="Import from 'pkg.public' instead.",
+        location=SourceLocation(file_path=Path("a.py"), line=1, column=0),
+        import_chain=("a", "pkg._internal"),
+    )
+
+    rule = ReplaceWithPublicFacadeRule()
+    assert rule.can_remediate(finding, mock_context) is False
+    proposal = rule.evaluate(finding, mock_context)
+    assert proposal.fixability != FixabilityStatus.AUTOMATIC
+    assert "helper" in (proposal.explanation or "")
+
+
+def test_replace_with_public_facade_verifies_all_multi_import_symbols(tmp_path: Path, mock_context):
+    """Multi-symbol imports must also block when any symbol is missing from the facade on disk."""
+    file_p = tmp_path / "a.py"
+    file_p.write_text("from pkg._internal import good, missing\n", encoding="utf-8")
+    facade = tmp_path / "pkg"
+    facade.mkdir()
+    (facade / "__init__.py").write_text("", encoding="utf-8")
+    (facade / "public.py").write_text("good = 1\n", encoding="utf-8")
+
+    finding = Finding(
+        id="rf_multi_symbol",
+        rule_name="public_api",
+        contract_type="public_interface",
+        severity=Severity.ERROR,
+        message="Unexposed",
+        guidance="Import from 'pkg.public' instead.",
+        location=SourceLocation(file_path=Path("a.py"), line=1, column=0),
+        import_chain=("a", "pkg._internal"),
+    )
+
+    rule = ReplaceWithPublicFacadeRule()
+    assert rule.can_remediate(finding, mock_context) is False
+    proposal = rule.evaluate(finding, mock_context)
+    assert proposal.fixability == FixabilityStatus.BLOCKED
+    assert "missing" in (proposal.explanation or "")
+
+
+def test_module_policy_deprecation_verifies_the_symbol_on_disk(tmp_path: Path, mock_context):
+    file_p = tmp_path / "a.py"
+    file_p.write_text("from old_pkg import thing\n", encoding="utf-8")
+    successor = tmp_path / "new_pkg"
+    successor.mkdir()
+    (successor / "__init__.py").write_text("other = 1\n", encoding="utf-8")
+
+    finding = Finding(
+        id="dep_symbol",
+        rule_name="TachModulePolicies",
+        contract_type="module_policy",
+        severity=Severity.WARNING,
+        message="Module 'old_pkg' is deprecated. Replace with 'new_pkg'.",
+        guidance="Migrate to 'new_pkg'.",
+        location=SourceLocation(file_path=Path("a.py"), line=1, column=0),
+        import_chain=("a", "old_pkg"),
+    )
+
+    rule = ModulePolicyDeprecationRule()
+    assert rule.can_remediate(finding, mock_context) is False
+    proposal = rule.evaluate(finding, mock_context)
+    assert proposal.fixability != FixabilityStatus.AUTOMATIC
+    assert "thing" in (proposal.explanation or "")
