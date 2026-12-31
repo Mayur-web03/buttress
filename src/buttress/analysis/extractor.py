@@ -212,7 +212,26 @@ class ImportExtractorVisitor(ast.NodeVisitor):
                     target_name = "<dynamic>"
 
                 dynamic_package = None
-                if is_import_module_call and target_name.startswith("."):
+                if not is_import_module_call and target_name != "<dynamic>":
+                    # __import__ uses level alone for relativity. A leading dot
+                    # in the name must never become an extra package traversal.
+                    level_arg = (
+                        node.args[4] if len(node.args) > 4
+                        else next((kw.value for kw in node.keywords if kw.arg == "level"), None)
+                    )
+                    level = level_arg.value if isinstance(level_arg, ast.Constant) else None
+                    if level_arg is None:
+                        level = 0
+                    # Bound dot expansion by the deepest possible package anchor.
+                    if (
+                        target_name.startswith(".")
+                        or not isinstance(level, int)
+                        or not 0 <= level <= self.source_module.count(".") + 1
+                    ):
+                        target_name = "<dynamic>"
+                    else:
+                        target_name = "." * level + target_name
+                elif is_import_module_call and target_name.startswith("."):
                     package_arg = (
                         node.args[1] if len(node.args) > 1
                         else next((kw.value for kw in node.keywords if kw.arg == "package"), None)
